@@ -181,16 +181,35 @@ jobs:
       - name: Generate launcher icon
         if: ${{ env.ICON_URL != '' }}
         run: |
+          # puvio-launcher-icon v2
           set -e
           curl -fsSL "$ICON_URL" -o /tmp/icon.src || exit 0
           sudo apt-get update -qq && sudo apt-get install -y imagemagick >/dev/null
-          declare -A SZ=( [mdpi]=48 [hdpi]=72 [xhdpi]=96 [xxhdpi]=144 [xxxhdpi]=192 )
           RES=app/android/app/src/main/res
+          # Colour at the icon's left edge: fills transparent corners and the adaptive background.
+          BG="#$(convert /tmp/icon.src -resize '64x64!' -format '%[hex:p{2,32}]' info: | cut -c1-6)"
+          convert /tmp/icon.src -background "$BG" -alpha remove -alpha off \
+            -gravity center -resize '1024x1024^' -extent 1024x1024 /tmp/icon.flat.png
+          declare -A SZ=( [mdpi]=48 [hdpi]=72 [xhdpi]=96 [xxhdpi]=144 [xxxhdpi]=192 )
           for d in "${!SZ[@]}"; do
+            S=${SZ[$d]}
+            F=$(( S * 9 / 4 ))        # adaptive layer is 108dp against the 48dp legacy icon
+            IN=$(( F * 68 / 100 ))    # whole icon just covers the launcher's 72dp mask
+            OFF=$(( (F - IN) / 2 ))
             mkdir -p "$RES/mipmap-$d"
-            convert /tmp/icon.src -resize "${SZ[$d]}x${SZ[$d]}" "$RES/mipmap-$d/ic_launcher.png"
-            convert /tmp/icon.src -resize "${SZ[$d]}x${SZ[$d]}" "$RES/mipmap-$d/ic_launcher_round.png"
-            convert /tmp/icon.src -resize "${SZ[$d]}x${SZ[$d]}" "$RES/mipmap-$d/ic_launcher_foreground.png"
+            rm -f "$RES/mipmap-$d"/ic_launcher*.webp
+            convert /tmp/icon.flat.png -resize "${S}x${S}" "$RES/mipmap-$d/ic_launcher.png"
+            convert /tmp/icon.flat.png -resize "${S}x${S}" "$RES/mipmap-$d/ic_launcher_round.png"
+            convert /tmp/icon.flat.png -resize "${IN}x${IN}" -virtual-pixel Edge \
+              -set option:distort:viewport "${F}x${F}-${OFF}-${OFF}" -distort SRT 0 +repage \
+              "$RES/mipmap-$d/ic_launcher_foreground.png"
+          done
+          mkdir -p "$RES/values" "$RES/mipmap-anydpi-v26"
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="puvio_launcher_bg">%s</color>\n</resources>\n' "$BG" \
+            > "$RES/values/puvio_launcher.xml"
+          for n in ic_launcher ic_launcher_round; do
+            printf '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/puvio_launcher_bg"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n' \
+              > "$RES/mipmap-anydpi-v26/$n.xml"
           done
 
       - name: Verify signing credentials (puvio diag)
